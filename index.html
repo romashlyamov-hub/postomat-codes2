@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Постомат">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#111111">
+  <link rel="manifest" href="manifest.json">
+  <title>Постомат</title>
+  <style>
+    :root { --bg:#111; --card:#1c1c1e; --accent:#0a84ff; --text:#fff; --muted:#8e8e93; --ok:#30d158; }
+    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+    body {
+      margin:0; padding: env(safe-area-inset-top) 16px env(safe-area-inset-bottom);
+      background:var(--bg); color:var(--text);
+      font-family:-apple-system, system-ui, sans-serif; min-height:100vh;
+    }
+    h1 { font-size:22px; margin:20px 0 4px; }
+    .date { color:var(--muted); font-size:14px; margin-bottom:16px; }
+    .card { background:var(--card); border-radius:14px; padding:16px; margin-bottom:12px; }
+    .label { font-size:12px; color:var(--muted); margin-bottom:8px;
+             text-transform:uppercase; letter-spacing:0.5px; }
+    input[type="password"], input[type="text"], input[type="date"] {
+      width:100%; padding:12px; background:#2c2c2e; border:none;
+      border-radius:10px; color:var(--text); font-size:16px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+    input:focus { outline:2px solid var(--accent); }
+    button {
+      background:var(--accent); color:#fff; border:none; padding:12px 16px;
+      border-radius:10px; font-size:16px; font-weight:600; cursor:pointer;
+    }
+    button:active { opacity:0.7; }
+    .master-code {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size:34px; letter-spacing:3px; text-align:center; padding:16px;
+      background:#2c2c2e; border-radius:10px; margin:8px 0;
+      font-weight:700; color:var(--ok); cursor:pointer;
+    }
+    .cells-grid { display:grid; grid-template-columns:repeat(2, 1fr); gap:8px; }
+    .cell {
+      background:#2c2c2e; padding:10px; border-radius:8px;
+      display:flex; justify-content:space-between; align-items:center;
+      cursor:pointer; font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+    .cell:active { background:var(--accent); }
+    .cell-num { color:var(--muted); font-size:13px; }
+    .cell-code { font-size:15px; font-weight:600; letter-spacing:1px; }
+    .toast {
+      position:fixed; bottom:80px; left:50%; transform:translateX(-50%);
+      background:var(--ok); color:#000; padding:10px 20px; border-radius:20px;
+      font-weight:600; opacity:0; transition:opacity 0.2s; pointer-events:none;
+      z-index:100; white-space:nowrap;
+    }
+    .toast.show { opacity:1; }
+    .empty { color:var(--muted); text-align:center; padding:20px; grid-column: span 2; }
+  </style>
+</head>
+<body>
+  <h1>Коды постомата</h1>
+  <div class="date" id="dateDisplay"></div>
+
+  <div class="card">
+    <div class="label">Мастер-код (снять блокировку)</div>
+    <div class="master-code" id="masterCode" onclick="copyText(this.textContent)">— — — — — —</div>
+  </div>
+
+  <div class="card">
+    <div class="label">Ключ MASTER_SECRET (hex)</div>
+    <input type="password" id="secretInput" placeholder="00112233445566778899aabbccddeeff" autocomplete="off">
+    <button style="margin-top:10px; width:100%" onclick="saveSecret()">Сохранить ключ</button>
+  </div>
+
+  <div class="card">
+    <div class="label">Дата</div>
+    <input type="date" id="dateInput" onchange="render()">
+  </div>
+
+  <div class="card">
+    <div class="label">Коды ячеек (нажми, чтобы скопировать)</div>
+    <div class="cells-grid" id="cellsGrid"><div class="empty">Введите ключ выше</div></div>
+  </div>
+
+  <div class="toast" id="toast">Скопировано</div>
+
+  <script>
+    function hexToBytes(hex) {
+      const h = hex.replace(/[^0-9a-fA-F]/g, '');
+      const b = new Uint8Array(h.length / 2);
+      for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(i * 2, 2), 16);
+      return b;
+    }
+    function bytesToHex(bytes) {
+      return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    async function hmac(keyBytes, message) {
+      const key = await crypto.subtle.importKey(
+        'raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+      );
+      const msgBytes = typeof message === 'string'
+        ? new TextEncoder().encode(message) : message;
+      const sig = await crypto.subtle.sign('HMAC', key, msgBytes);
+      return new Uint8Array(sig);
+    }
+    function getDayNumber(dateStr) {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const local = new Date(y, m - 1, d);
+      const epoch = new Date(1970, 0, 1);
+      return Math.round((local - epoch) / 86400000);
+    }
+    function dayNumberToBytes(n) {
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setUint32(0, n, false);
+      return b;
+    }
+    async function generateCellCode(masterHex, cell, dayNumber) {
+      const masterKey = hexToBytes(masterHex);
+      const cellKey = await hmac(masterKey, 'cell:' + cell);
+      const raw = await hmac(cellKey, dayNumberToBytes(dayNumber));
+      return bytesToHex(raw.slice(0, 3)).toUpperCase();
+    }
+    async function generateMasterCode(masterHex, dayNumber) {
+      const masterKey = hexToBytes(masterHex);
+      const masterSubKey = await hmac(masterKey, 'master');
+      const raw = await hmac(masterSubKey, dayNumberToBytes(dayNumber));
+      return bytesToHex(raw.slice(0, 3)).toUpperCase();
+    }
+    function todayStr() {
+      const now = new Date();
+      return now.getFullYear() + '-' +
+             String(now.getMonth() + 1).padStart(2, '0') + '-' +
+             String(now.getDate()).padStart(2, '0');
+    }
+    function copyText(text) {
+      if (!text || text.includes('—') || text.length < 6) return;
+      navigator.clipboard.writeText(text).then(() => showToast('Скопировано: ' + text));
+    }
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 1500);
+    }
+    function saveSecret() {
+      const val = document.getElementById('secretInput').value.trim();
+      const clean = val.replace(/[^0-9a-fA-F]/g, '');
+      if (clean.length < 16) { showToast('Слишком короткий ключ'); return; }
+      localStorage.setItem('masterSecret', clean);
+      showToast('Ключ сохранён');
+      render();
+    }
+
+    async function render() {
+      const dateStr = document.getElementById('dateInput').value;
+      if (!dateStr) return;
+
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dateObj = new Date(y, m - 1, d);
+      const dayNumber = getDayNumber(dateStr);
+      document.getElementById('dateDisplay').textContent =
+        `${dateObj.toLocaleDateString('ru-RU', { weekday:'long', day:'numeric', month:'long', year:'numeric' })} · день № ${dayNumber}`;
+
+      const masterHex = localStorage.getItem('masterSecret');
+      if (!masterHex) {
+        document.getElementById('masterCode').textContent = '— — — — — —';
+        document.getElementById('cellsGrid').innerHTML = '<div class="empty">Введите ключ выше</div>';
+        return;
+      }
+
+      const masterCode = await generateMasterCode(masterHex, dayNumber);
+      document.getElementById('masterCode').textContent = masterCode;
+
+      const grid = document.getElementById('cellsGrid');
+      grid.innerHTML = '';
+      for (let cell = 1; cell <= 60; cell++) {
+        const code = await generateCellCode(masterHex, cell, dayNumber);
+        const div = document.createElement('div');
+        div.className = 'cell';
+        div.innerHTML = `<span class="cell-num">№${cell}</span><span class="cell-code">${code}</span>`;
+        div.onclick = () => copyText(code);
+        grid.appendChild(div);
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      const saved = localStorage.getItem('masterSecret');
+      if (saved) document.getElementById('secretInput').value = saved;
+      document.getElementById('dateInput').value = todayStr();
+      render();
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('sw.js').catch(console.error);
+      }
+    });
+  </script>
+</body>
+</html>
